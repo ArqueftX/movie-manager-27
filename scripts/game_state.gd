@@ -17,6 +17,7 @@ const STUDIO_SHARE := 0.55        # part des recettes qui revient au studio (le 
 const MAX_LOAN := 20000000.0
 const LOAN_WEEKLY_RATE := 0.003
 const BANKRUPTCY_WEEKS := 12
+const MAX_STRIKES := 3            # avertissements des actionnaires avant le renvoi
 
 var started := false
 var studio_name := "Mon Studio"
@@ -39,6 +40,9 @@ var next_id := 1
 var negative_weeks := 0
 var is_over := false
 var pending_event = null
+var objectives := []      # objectifs de l'année en cours
+var year_stats := {}      # ce que le studio a fait cette année
+var strikes := 0          # avertissements des actionnaires
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +68,9 @@ func new_game(name: String) -> void:
 	negative_weeks = 0
 	is_over = false
 	pending_event = null
+	strikes = 0
+	year_stats = {}
+	_reset_year_stats()
 	upgrades = {}
 	for key in D.UPGRADES:
 		upgrades[key] = D.UPGRADES[key]["min"]
@@ -83,6 +90,7 @@ func new_game(name: String) -> void:
 			"next_week": randi_range(2, 8), "next_genre": _pick_trending_genre(),
 		})
 	_refresh_market()
+	_make_objectives()
 	started = true
 	add_log("Bienvenue ! Le studio « %s » ouvre ses portes. Commencez par acheter un scénario." % studio_name)
 	changed.emit()
@@ -217,7 +225,17 @@ func salary(t: Dictionary) -> float:
 	var s := 100000.0 + float(t["fame"]) * float(t["fame"]) * 550.0 + float(t["skill"]) * 9000.0
 	if t["kind"] == "director":
 		s *= 1.2
+	# Plus votre studio est prestigieux, plus les agents négocient dur.
+	s *= 1.0 + reputation / 120.0
 	return round(s / 10000.0) * 10000.0
+
+
+# Les vraies stars (célébrité 60+) exigent aussi un pourcentage des recettes.
+func star_points(t: Dictionary) -> float:
+	var fame := float(t.get("fame", 0))
+	if fame < 60.0:
+		return 0.0
+	return (fame - 50.0) / 10.0 / 100.0   # célébrité 70 -> 2 %, 100 -> 5 %
 
 
 func is_available(t: Dictionary) -> bool:
@@ -323,11 +341,17 @@ func estimate(script: Dictionary, director: Dictionary, actors: Array, prod_leve
 	for a in actors:
 		if not a.is_empty():
 			salaries += salary(a)
+	var points := 0.0
+	if not director.is_empty():
+		points += star_points(director)
+	for a in actors:
+		if not a.is_empty():
+			points += star_points(a)
 	var shoot: int = D.SHOOT_WEEKS[script["genre"]] if not script.is_empty() else 0
 	var shooting_cost: float = D.PROD_LEVELS[prod_level]["weekly"] * shoot
 	return {
 		"salaries": salaries, "shooting": shooting_cost, "total": salaries + shooting_cost,
-		"weeks": D.PREPROD_WEEKS + shoot + postprod_weeks(), "shoot_weeks": shoot,
+		"weeks": D.PREPROD_WEEKS + shoot + postprod_weeks(), "shoot_weeks": shoot, "points": points,
 	}
 
 
@@ -373,7 +397,7 @@ func start_production(script_id, director_id, actor_ids: Array, prod_level: int)
 		"shoot_weeks": est["shoot_weeks"], "cost": script["cost"] + est["salaries"], "revenue": 0.0,
 		"quality_mod": 0, "hype_mod": 0, "quality": 0, "critic": 0, "screening": "",
 		"hype": 0.0, "opening": 0.0, "weeks_in": 0, "last_gross": 0.0, "gross": 0.0,
-		"release_week": -1, "mkt_level": 0, "start_week": week, "events": [],
+		"release_week": -1, "mkt_level": 0, "start_week": week, "events": [], "points": est["points"],
 	}
 	projects.append(p)
 	add_log("Lancement de « %s » réalisé par %s. Préproduction : %d semaines." % [p["title"], director["name"], D.PREPROD_WEEKS])
@@ -601,14 +625,40 @@ func release_film(id, mkt_level: int) -> String:
 	p["mkt_level"] = mkt_level
 	p["hype"] = compute_hype(p, mkt_level)
 	p["critic"] = clampi(int(p["quality"]) + randi_range(-10, 10), 1, 100)
-	p["opening"] = _opening(p["genre"], float(p["quality"]), float(p["hype"]))
+	p["opening"] = _opening(p["genre"], float(p["quality"]), float(p["hype"])) / (1.0 + 0.2 * own_recent_releases())
 	p["phase"] = "in_theaters"
 	p["release_week"] = week
 	p["weeks_in"] = 0
 	trends[p["genre"]] = maxf(0.6, float(trends[p["genre"]]) - 0.03)
 	add_log("« %s » sort au cinéma ! Note des critiques : %d/100." % [p["title"], p["critic"]])
+	year_stats["films"] = int(year_stats["films"]) + 1
+	year_stats["best_critic"] = maxi(int(year_stats["best_critic"]), int(p["critic"]))
+	_maybe_counter_programming(p)
 	changed.emit()
 	return ""
+
+
+# Vos propres films sortis il y a moins de 4 semaines : ils se volent du public entre eux.
+func own_recent_releases() -> int:
+	var n := 0
+	for f in projects:
+		if f["phase"] == "in_theaters" and int(f["weeks_in"]) <= 3:
+			n += 1
+	return n
+
+
+func is_leader() -> bool:
+	return player_rank() == 1
+
+
+# Quand vous dominez, un rival peut sortir un film du même genre juste après le vôtre.
+func _maybe_counter_programming(p: Dictionary) -> void:
+	if player_rank() > 2 or randf() > (0.5 if is_leader() else 0.25):
+		return
+	var r: Dictionary = rivals.pick_random()
+	r["next_week"] = week + 1
+	r["next_genre"] = p["genre"]
+	add_log("%s riposte : un film %s sort la semaine prochaine pour concurrencer « %s » !" % [r["name"], String(p["genre"]).to_lower(), p["title"]])
 
 
 func films_in_theaters() -> Array:
@@ -651,9 +701,11 @@ func _process_theaters() -> void:
 				f["last_gross"] = 0.0
 				r["reputation"] = clampf(float(r["reputation"]) + (float(f["critic"]) - 55.0) / 10.0, 20.0, 95.0)
 		else:
-			money += g * STUDIO_SHARE
-			f["revenue"] = float(f["revenue"]) + g * STUDIO_SHARE
+			var share := STUDIO_SHARE - float(f.get("points", 0.0))
+			money += g * share
+			f["revenue"] = float(f["revenue"]) + g * share
 			total_gross += g
+			year_stats["gross"] = float(year_stats["gross"]) + g
 			if leaving:
 				_finish_film(f)
 
@@ -694,11 +746,11 @@ func _process_rivals() -> void:
 	for r in rivals:
 		if int(r["next_week"]) <= week:
 			_rival_release(r)
-		# Les rivaux engagent parfois une star disponible.
-		if randf() < 0.08:
+		# Les rivaux engagent parfois une star disponible (bien plus souvent si vous êtes n°1).
+		if randf() < (0.16 if is_leader() else 0.08):
 			var free := available_talents("actor" if randf() < 0.75 else "director")
 			if free.size() > 0:
-				var t: Dictionary = free[randi_range(0, mini(5, free.size() - 1))]
+				var t: Dictionary = free[randi_range(0, mini(2 if is_leader() else 5, free.size() - 1))]
 				t["busy_until"] = week + randi_range(8, 20)
 				t["busy_with"] = r["name"]
 				t["films"] = int(t["films"]) + 1
@@ -708,12 +760,14 @@ func _process_rivals() -> void:
 
 func _rival_release(r: Dictionary) -> void:
 	var g: String = r["next_genre"]
-	var q := clampi(int(randfn(float(r["reputation"]) * 0.8 + 10.0, 12.0)), 10, 98)
-	var budget := randf_range(10e6, 30e6)
+	# Quand vous êtes n°1, les rivaux mettent le paquet.
+	var effort := 8.0 if is_leader() else 0.0
+	var q := clampi(int(randfn(float(r["reputation"]) * 0.8 + 10.0 + effort, 12.0)), 10, 98)
+	var budget := randf_range(10e6, 30e6) * (1.5 if is_leader() else 1.0)
 	if float(r["money"]) < 20e6:
 		budget *= 0.5
 	r["money"] = float(r["money"]) - budget
-	var hype := float(r["reputation"]) * 0.6 + randf_range(10.0, 40.0)
+	var hype := float(r["reputation"]) * 0.6 + randf_range(10.0, 40.0) + effort * 2.0
 	var f := {
 		"id": _new_id(), "title": _gen_title(g), "studio": r["name"], "rival_id": r["id"],
 		"genre": g, "quality": q, "critic": clampi(q + randi_range(-10, 10), 1, 100),
@@ -725,7 +779,10 @@ func _rival_release(r: Dictionary) -> void:
 	trends[g] = maxf(0.6, float(trends[g]) - 0.03)
 	add_log("%s sort « %s » (%s)." % [r["name"], f["title"], g])
 	# Un rival riche produit plus de films.
-	r["next_week"] = week + (randi_range(4, 8) if float(r["money"]) > 80e6 else randi_range(6, 12))
+	if is_leader():
+		r["next_week"] = week + randi_range(3, 7)
+	else:
+		r["next_week"] = week + (randi_range(4, 8) if float(r["money"]) > 80e6 else randi_range(6, 12))
 	r["next_genre"] = _pick_trending_genre()
 
 
@@ -738,8 +795,14 @@ func ranking() -> Array:
 		list.append({"name": r["name"], "reputation": r["reputation"], "films": r["films"],
 			"total_gross": r["total_gross"], "player": false,
 			"next": "%s, dans %d sem." % [r["next_genre"], maxi(0, wait)] if wait > 0 else "%s, cette semaine" % r["next_genre"]})
-	list.sort_custom(func(a, b): return a["total_gross"] > b["total_gross"])
+	# À égalité, le joueur passe derrière (au début, personne n'a rien gagné).
+	list.sort_custom(func(a, b): return a["total_gross"] > b["total_gross"] \
+		or (a["total_gross"] == b["total_gross"] and not a["player"] and b["player"]))
 	return list
+
+
+func rank_text(r: int) -> String:
+	return "1er" if r == 1 else "%de" % r
 
 
 func player_rank() -> int:
@@ -863,6 +926,9 @@ func _new_year() -> void:
 			add_log("BOBINE D'OR %d : « %s » est sacré meilleur film de l'année ! (+1 M$, +8 réputation)" % [y, best["title"]])
 		else:
 			add_log("Bobine d'Or %d : « %s » de %s remporte le prix." % [y, best["title"], best_studio])
+	_check_objectives(y)
+	if is_over:
+		return
 	# Les talents vieillissent, certains prennent leur retraite, des jeunes arrivent.
 	for t in talents:
 		if t["retired"]:
@@ -877,7 +943,93 @@ func _new_year() -> void:
 		talents.append(_gen_talent("director", true))
 	# On oublie les vieux films des rivaux pour garder une sauvegarde légère.
 	rival_films = rival_films.filter(func(f): return not f["done"] or int(f["release_week"]) >= week - 104)
-	add_log("Bonne année %d ! De nouveaux talents arrivent à Hollywood... euh, au studio." % year())
+	add_log("Bonne année %d ! De nouveaux talents arrivent au studio." % year())
+	_reset_year_stats()
+	_make_objectives()
+
+
+# ---------------------------------------------------------------------------
+# Objectifs de l'année (fixés par les actionnaires)
+# ---------------------------------------------------------------------------
+
+func _reset_year_stats() -> void:
+	year_stats = {"gross": 0.0, "films": 0, "best_critic": 0, "last_gross": float(year_stats.get("gross", 0.0))}
+
+
+func _make_objectives() -> void:
+	var y := year() - START_YEAR
+	objectives = []
+	if y == 0:
+		objectives.append({"kind": "films", "target": 1})
+		objectives.append({"kind": "gross", "target": 8000000.0})
+		return
+	var kinds := ["films", "gross", "critic", "rank"]
+	kinds.shuffle()
+	for kind in kinds.slice(0, 2):
+		var target = 0
+		match kind:
+			"films":
+				target = mini(1 + y, int(upgrades["plateaux"]) * 3)
+			"gross":
+				# Toujours un peu plus que l'an dernier : il faut progresser.
+				target = maxf(10000000.0 * (1 + y), float(year_stats.get("last_gross", 0.0)) * 1.15)
+				target = round(target / 1000000.0) * 1000000.0
+			"critic":
+				target = mini(55 + 4 * y, 85)
+			"rank":
+				target = clampi(3 - floori(y / 2.0), 1, 3)
+		objectives.append({"kind": kind, "target": target})
+
+
+func objective_text(o: Dictionary) -> String:
+	match o["kind"]:
+		"films": return "Sortir au moins %d film(s) cette année" % o["target"]
+		"gross": return "Faire %s de recettes au box-office cette année" % fmt_money(o["target"])
+		"critic": return "Sortir un film noté au moins %d/100 par les critiques" % o["target"]
+		"rank": return "Finir l'année dans le top %d des studios" % o["target"]
+	return "?"
+
+
+func objective_progress(o: Dictionary) -> String:
+	match o["kind"]:
+		"films": return "%d / %d" % [year_stats["films"], o["target"]]
+		"gross": return "%s / %s" % [fmt_money(year_stats["gross"]), fmt_money(o["target"])]
+		"critic": return "meilleure note : %d" % year_stats["best_critic"]
+		"rank": return "actuellement " + rank_text(player_rank())
+	return ""
+
+
+func objective_done(o: Dictionary) -> bool:
+	match o["kind"]:
+		"films": return int(year_stats["films"]) >= int(o["target"])
+		"gross": return float(year_stats["gross"]) >= float(o["target"])
+		"critic": return int(year_stats["best_critic"]) >= int(o["target"])
+		"rank": return player_rank() <= int(o["target"])
+	return false
+
+
+func _check_objectives(y: int) -> void:
+	var ok := 0
+	for o in objectives:
+		if objective_done(o):
+			ok += 1
+	var reward := 2000000.0 + 1000000.0 * (y - START_YEAR)
+	if ok == objectives.size():
+		money += reward
+		reputation = minf(100.0, reputation + 4.0)
+		if strikes > 0:
+			strikes -= 1
+		add_log("Objectifs %d tous atteints ! Les actionnaires vous offrent une prime de %s." % [y, fmt_money(reward)])
+	elif ok > 0:
+		money += reward / 2.0
+		add_log("Objectifs %d : %d sur %d atteint. Prime réduite : %s." % [y, ok, objectives.size(), fmt_money(reward / 2.0)])
+	else:
+		strikes += 1
+		reputation = maxf(0.0, reputation - 6.0)
+		add_log("ATTENTION : aucun objectif %d atteint. Avertissement des actionnaires (%d/%d) !" % [y, strikes, MAX_STRIKES])
+		if strikes >= MAX_STRIKES:
+			is_over = true
+			game_over.emit("Les actionnaires ont perdu confiance : %d années ratées. Vous êtes renvoyé de la direction du studio « %s »." % [MAX_STRIKES, studio_name])
 
 
 func _check_money() -> void:
@@ -885,7 +1037,7 @@ func _check_money() -> void:
 		negative_weeks += 1
 		if negative_weeks == 1:
 			add_log("ATTENTION : votre trésorerie est dans le rouge ! Faillite après %d semaines dans le négatif." % BANKRUPTCY_WEEKS)
-		if negative_weeks >= BANKRUPTCY_WEEKS:
+		if negative_weeks >= BANKRUPTCY_WEEKS and not is_over:
 			is_over = true
 			add_log("Faillite. Le studio ferme ses portes.")
 			game_over.emit("Votre trésorerie est restée dans le rouge pendant %d semaines. La banque ferme le studio « %s »." % [BANKRUPTCY_WEEKS, studio_name])
@@ -899,7 +1051,7 @@ func _check_money() -> void:
 
 const SAVED_FIELDS := ["studio_name", "week", "money", "reputation", "loan", "total_gross", "scripts_market",
 	"owned_scripts", "talents", "projects", "rivals", "rival_films", "upgrades", "trends", "log_lines",
-	"awards", "next_id", "negative_weeks", "is_over", "pending_event"]
+	"awards", "next_id", "negative_weeks", "is_over", "pending_event", "objectives", "year_stats", "strikes"]
 
 
 func save_game() -> bool:
@@ -932,6 +1084,11 @@ func load_game() -> bool:
 	reputation = float(reputation)
 	loan = float(loan)
 	total_gross = float(total_gross)
+	if not data.has("year_stats"):  # ancienne sauvegarde
+		strikes = 0
+		year_stats = {}
+		_reset_year_stats()
+		_make_objectives()
 	started = true
 	changed.emit()
 	if pending_event != null:

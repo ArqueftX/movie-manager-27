@@ -422,9 +422,22 @@ func _build_dashboard(page: VBoxContainer) -> void:
 	page.add_child(tiles)
 	_tile(tiles, "Trésorerie", Game.fmt_money(Game.money), GOOD if Game.money >= 0 else BAD)
 	_tile(tiles, "Réputation", "%d / 100" % int(Game.reputation), GOLD)
-	_tile(tiles, "Classement", "%de sur %d" % [Game.player_rank(), Game.rivals.size() + 1], GOLD)
+	_tile(tiles, "Classement", "%s sur %d" % [Game.rank_text(Game.player_rank()), Game.rivals.size() + 1], GOLD)
 
-	# 3. Vos films, une ligne chacun.
+	# 3. Les objectifs de l'année.
+	_space(page, 4)
+	var obj := _panel(page)
+	var oh := _row(obj)
+	_l(oh, "OBJECTIFS %d DES ACTIONNAIRES" % Game.year(), MUTED)
+	if Game.strikes > 0:
+		_l(oh, "·  Avertissements : %d / %d" % [Game.strikes, Game.MAX_STRIKES], BAD)
+	for o in Game.objectives:
+		var r := _row(obj)
+		var done := Game.objective_done(o)
+		_l(r, ("✔ " if done else "○ ") + Game.objective_text(o), GOOD if done else null)
+		_l(r, "(" + Game.objective_progress(o) + ")", MUTED)
+
+	# 4. Vos films, une ligne chacun.
 	_space(page, 4)
 	_h(page, "Vos films", 18)
 	var current := Game.projects.filter(func(p): return p["phase"] != "finished")
@@ -671,6 +684,8 @@ func _build_new_film_form(page: VBoxContainer) -> void:
 	_space(box, 4)
 	_l(box, "Cachets à payer tout de suite : %s   ·   Tournage : %s (%d semaines)   ·   Total estimé : %s" % [
 		Game.fmt_money(est["salaries"]), Game.fmt_money(est["shooting"]), est["shoot_weeks"], Game.fmt_money(est["total"])])
+	if est["points"] > 0:
+		_wrap(box, "Les stars de ce casting exigent aussi %d %% des recettes du film (en plus de leur cachet)." % int(round(est["points"] * 100.0)), BAD)
 	_l(box, "Durée totale avant la sortie : environ %d semaines. La publicité se choisit à la sortie." % est["weeks"], MUTED)
 	var r := _row(box)
 	_b(r, "Lancer la production !", _on_start_production, Game.money < est["salaries"])
@@ -696,6 +711,8 @@ func _default_talent(list: Array, budget: float, exclude: Array) -> int:
 
 func _talent_choice_text(t: Dictionary, genre: String) -> String:
 	var fav := "  ★ genre favori" if t["genre"] == genre else ""
+	if Game.star_points(t) > 0:
+		fav += "  + %d %% des recettes" % int(round(Game.star_points(t) * 100.0))
 	return "%s — talent %d, célébrité %d, cachet %s%s" % [t["name"], t["skill"], t["fame"], Game.fmt_money(Game.salary(t)), fav]
 
 
@@ -720,6 +737,9 @@ func _build_ready_card(page: VBoxContainer, p: Dictionary) -> void:
 			same += 1
 	_l(v, "Envie du public pour ce genre : %s   ·   %s" % [Game.trend_label(p["genre"]), Game.season_name()], MUTED)
 	_l(v, "Films du même genre déjà au cinéma : %d" % same, BAD if same > 0 else MUTED)
+	var own := Game.own_recent_releases()
+	if own > 0:
+		_wrap(v, "Vous avez déjà %d film(s) sorti(s) récemment : ils vont se voler du public (-%d %% d'entrées)." % [own, int(round(100.0 - 100.0 / (1.0 + 0.2 * own)))], BAD)
 	var upcoming := Game.upcoming_rival_releases(4)
 	if upcoming.size() > 0:
 		_wrap(v, "Sorties rivales bientôt : " + " ; ".join(upcoming), MUTED)
@@ -849,6 +869,8 @@ func _build_help(page: VBoxContainer) -> void:
 		"5. Le studio touche 55 % des recettes. Après le cinéma, le film rapporte encore un peu (TV, streaming).",
 		"Astuces : l'été et les fêtes de fin d'année attirent plus de monde. Évitez de sortir un film quand un rival sort le même genre. Un talent dont le genre favori correspond au film le rend meilleur.",
 		"Attention : le studio a des frais fixes chaque semaine. Si votre trésorerie reste négative 12 semaines, c'est la faillite.",
+		"Chaque année, les actionnaires vous donnent 2 objectifs (tableau de bord). Tout réussir = une prime. Tout rater = un avertissement. Au 3e avertissement, vous êtes renvoyé !",
+		"Plus vous réussissez, plus c'est dur : les agents demandent des cachets plus élevés à un studio prestigieux, les grandes stars prennent un pourcentage des recettes, et les rivaux attaquent le n°1 (films plus forts, stars débauchées, sorties contre les vôtres).",
 		"Chaque fin d'année, la Bobine d'Or récompense le meilleur film. La partie est sauvegardée automatiquement toutes les 4 semaines.",
 		"Raccourci : la touche Espace fait passer une semaine.",
 	]

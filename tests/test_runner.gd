@@ -49,8 +49,8 @@ func _report() -> void:
 	var s := ""
 	for x in r:
 		s += "%s=%s  " % [x["name"].left(10), Game.fmt_money(x["total_gross"])]
-	print("Année %d | argent %s | prêt %s | réput %d | films %d | rang %d | %s" % [
-		Game.year() - 1, Game.fmt_money(Game.money), Game.fmt_money(Game.loan), int(Game.reputation),
+	print("Année %d | avert %d | argent %s | prêt %s | réput %d | films %d | rang %d | %s" % [
+		Game.year() - 1, Game.strikes, Game.fmt_money(Game.money), Game.fmt_money(Game.loan), int(Game.reputation),
 		Game.released_films().size(), Game.player_rank(), s])
 
 
